@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Dahlia Point-Lines</title>
+<style>
+:root{color-scheme:dark;--bg:#020204;--fg:#f3e9ee;--mut:#8b8490;--chip:#14121a}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--fg);font-family:system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+canvas{position:fixed;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+.ui{position:fixed;left:0;right:0;bottom:calc(14px + env(safe-area-inset-bottom,0px));display:flex;gap:8px;justify-content:center;flex-wrap:wrap;padding:0 12px}
+button{background:var(--chip);color:var(--fg);border:1px solid #2a2630;border-radius:999px;padding:8px 14px;font-size:13px;cursor:pointer}
+button.on{border-color:#ff5c9a;box-shadow:0 0 12px #ff5c9a55}
+.t{position:fixed;top:calc(14px + env(safe-area-inset-top,0px));left:16px;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--mut)}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div class="t">Dahlia · Point-Lines — drag to rotate</div>
+<div class="ui" id="ui"></div>
+<script>
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W,H,D;
+function size(){D=Math.min(devicePixelRatio||1,2);W=innerWidth;H=innerHeight;cv.width=W*D;cv.height=H*D;ctx.setTransform(D,0,0,D,0,0)}
+addEventListener('resize',size);size();
+
+const PALETTES={
+  Magenta:[[48,100,62],[20,100,58],[340,95,58],[325,90,50]],
+  Ember:[[55,100,65],[38,100,55],[12,100,52],[355,90,45]],
+  Aqua:[[160,90,70],[185,95,60],[210,95,58],[260,85,62]],
+  Violet:[[50,100,70],[300,90,65],[280,90,58],[255,85,55]]
+};
+let pal='Magenta';
+const ui=document.getElementById('ui');
+Object.keys(PALETTES).forEach(k=>{const b=document.createElement('button');b.textContent=k;b.className=k===pal?'on':'';b.onclick=()=>{pal=k;[...ui.children].forEach(x=>x.className=x.textContent===k?'on':'');};ui.appendChild(b)});
+const rb=document.createElement('button');rb.textContent='Re-bloom';rb.onclick=()=>t0=performance.now();ui.appendChild(rb);
+
+// seeded random
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+
+// build petals
+const NP=120,NS=16,NW=9,BUCKETS=7;
+const petals=[];
+for(let i=0;i<NP;i++){
+  const t=i/(NP-1);
+  petals.push({
+    phi:i*2.399963+rnd()*.08,
+    t,
+    len:0.16+0.84*Math.pow(t,.72),
+    theta:0.05+1.38*Math.pow(t,.85),
+    bend:0.25+0.9*t,
+    wid:0.2+0.12*t,
+    curl:0.12+0.2*t,
+    hair:Array.from({length:NS*NW},()=>[rnd()-.5,rnd()-.5,rnd()-.5,rnd()])
+  });
+}
+// pointer / rotation
+let ry=0.5,rx=0.55,vy=0.0035,drag=false,lx=0,ly=0,t0=performance.now();
+cv.addEventListener('pointerdown',e=>{drag=true;lx=e.clientX;ly=e.clientY;cv.setPointerCapture(e.pointerId);cv.style.cursor='grabbing'});
+cv.addEventListener('pointerup',()=>{drag=false;cv.style.cursor='grab'});
+cv.addEventListener('pointermove',e=>{if(!drag)return;ry+=(e.clientX-lx)*.008;rx=Math.max(-.2,Math.min(1.5,rx+(e.clientY-ly)*.006));lx=e.clientX;ly=e.clientY});
+
+const P=new Float32Array(NP*NS*NW*3), S=new Float32Array(NP*NS*NW*2); // positions, screen
+function project(x,y,z,cx,cy,sc){
+  const cyw=Math.cos(ry),syw=Math.sin(ry),cxw=Math.cos(rx),sxw=Math.sin(rx);
+  let X=x*cyw+z*syw,Z=-x*syw+z*cyw;
+  let Y=y*cxw-Z*sxw;Z=y*sxw+Z*cxw;
+  const f=1/(1+Z*0.28);
+  return [cx+X*sc*f,cy-Y*sc*f,Z];
+}
+function frame(now){
+  const el=(now-t0)/1000;
+  const bloom=Math.min(1,el/4);
+  const e=1-Math.pow(1-bloom,3);
+  const breathe=1+Math.sin(el*1.1)*.025;
+  if(!drag)ry+=vy;
+  ctx.globalCompositeOperation='source-over';
+  ctx.fillStyle='rgba(2,2,4,.55)';ctx.fillRect(0,0,W,H);
+  ctx.globalCompositeOperation='lighter';
+  const sc=Math.min(W,H)*0.36, cx=W/2, cy=H*0.5;
+  const cols=PALETTES[pal];
+  const lineBuckets=Array.from({length:BUCKETS},()=>new Path2D());
+  const hairBuckets=Array.from({length:BUCKETS},()=>new Path2D());
+  const dots=[];
+  for(let pi=0;pi<NP;pi++){
+    const p=petals[pi];
+    const open=Math.max(0,Math.min(1,e*1.25-(1-p.t)*0.25)); // outer petals open first-ish
+    const th0=(0.08+(p.theta-0.08)*open);
+    const bend=p.bend*(0.4+0.6*open)*breathe;
+    const sp=Math.sin(p.phi),cp=Math.cos(p.phi);
+    let ax=0,ay=0,a=th0,base=pi*NS*NW;
+    // curve along petal
+    for(let j=0;j<NS;j++){
+      const s=j/(NS-1);
+      if(j>0){const ds=p.len/(NS-1)*1.25;ax+=Math.sin(a)*ds;ay+=Math.cos(a)*ds;a+=bend/(NS-1)}
+      const wprof=Math.pow(Math.sin(Math.PI*Math.min(1,s*0.92+0.04)),0.75)*(1-s*0.35);
+      for(let k=0;k<NW;k++){
+        const w=(k/(NW-1))*2-1;
+        const lat=w*wprof*p.len*p.wid*e;
+        const rim=p.curl*p.len*w*w*s*(0.5+0.5*open);
+        const rad=ax-rim*0.2;
+        const x=cp*rad-sp*lat, z=sp*rad+cp*lat, y=ay+rim*0.8-0.55;
+        const idx=base+j*NW+k;
+        P[idx*3]=x;P[idx*3+1]=y;P[idx*3+2]=z;
+        const q=project(x,y,z,cx,cy,sc);
+        S[idx*2]=q[0];S[idx*2+1]=q[1];
+        const b=Math.min(BUCKETS-1,Math.floor(s*BUCKETS*0.999));
+        // lines: along petal length and across
+        if(j>0){const i2=idx-NW;lineBuckets[b].moveTo(S[i2*2],S[i2*2+1]);lineBuckets[b].lineTo(q[0],q[1]);}
+        if(k>0){const i2=idx-1;lineBuckets[b].moveTo(S[i2*2],S[i2*2+1]);lineBuckets[b].lineTo(q[0],q[1]);}
+        // hairs on edges and tips
+        if(k===0||k===NW-1||j===NS-1||(j+k)%5===0){
+          const h=p.hair[j*NW+k],L=0.05+h[3]*0.09;
+          const hq=project(x+h[0]*L*2+cp*h[1]*L*(k===0?-1:1),y+h[1]*L*1.4+L*.6,z+h[2]*L*2,cx,cy,sc);
+          hairBuckets[b].moveTo(q[0],q[1]);hairBuckets[b].lineTo(hq[0],hq[1]);
+          if(h[3]>0.55)dots.push(hq[0],hq[1],b);
+        }
+      }
+    }
+  }
+  // draw
+  ctx.lineWidth=0.55;
+  for(let b=0;b<BUCKETS;b++){
+    const f=b/(BUCKETS-1)*(cols.length-1),i0=Math.floor(f),i1=Math.min(cols.length-1,i0+1),m=f-i0;
+    const hh=cols[i0][0]+(cols[i1][0]-cols[i0][0])*m,ss=cols[i0][1],ll=cols[i0][2]+(cols[i1][2]-cols[i0][2])*m;
+    ctx.strokeStyle=`hsla(${hh},${ss}%,${ll}%,.17)`;ctx.stroke(lineBuckets[b]);
+  }
+  ctx.lineWidth=0.4;
+  for(let b=0;b<BUCKETS;b++){
+    const f=b/(BUCKETS-1)*(cols.length-1),i0=Math.floor(f),i1=Math.min(cols.length-1,i0+1),m=f-i0;
+    const hh=cols[i0][0]+(cols[i1][0]-cols[i0][0])*m,ll=cols[i0][2]+(cols[i1][2]-cols[i0][2])*m+14;
+    ctx.strokeStyle=`hsla(${hh},95%,${ll}%,.32)`;ctx.stroke(hairBuckets[b]);
+  }
+  for(let i=0;i<dots.length;i+=3){
+    const b=dots[i+2],f=b/(BUCKETS-1)*(cols.length-1),i0=Math.floor(f),ll=cols[i0][2]+22;
+    ctx.fillStyle=`hsla(${cols[i0][0]},100%,${ll}%,.55)`;ctx.fillRect(dots[i],dots[i+1],1.3,1.3);
+  }
+  // stem + leaves
+  ctx.lineWidth=.5;
+  const stem=new Path2D();
+  for(let k=0;k<5;k++){
+    for(let i=0;i<40;i++){
+      const u=i/39,y=-0.55-u*1.05,x=Math.sin(u*2.2)*.12+(k-2)*.012*(1-u*.4),z=(k-2)*.01;
+      const q=project(x,y,z,cx,cy,sc);
+      if(i)stem.lineTo(q[0],q[1]);else stem.moveTo(q[0],q[1]);
+    }
+  }
+  ctx.strokeStyle='hsla(130,60%,40%,.35)';ctx.stroke(stem);
+  const leaf=new Path2D();
+  for(const side of [-1,1]){
+    for(let r=0;r<=8;r++){
+      const rr=r/8-.5;
+      for(let i=0;i<22;i++){
+        const u=i/21,wd=Math.sin(Math.PI*u)*.1*(0.4+Math.abs(rr)*1.2)*Math.sign(rr||1)*(Math.abs(rr)<.01?0:1);
+        const x=side*(u*.5)+ (side<0?-.04:.04) + Math.sin(u*2.2)*.12*0.3, y=-1.0-u*.12+wd*.8-(side>0?.18:.05), z=wd*1.2;
+        const q=project(x,y,z,cx,cy,sc);
+        if(i)leaf.lineTo(q[0],q[1]);else leaf.moveTo(q[0],q[1]);
+      }
+    }
+  }
+  ctx.strokeStyle='hsla(140,65%,42%,.22)';ctx.stroke(leaf);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
